@@ -47,6 +47,7 @@ sys.path.insert(0, str(ROOT))
 
 from rtp.control import fr3_kinematics as fk                     # noqa: E402
 from rtp.control.compliance import PROFILES, State, ComplianceConfig  # noqa: E402
+from rtp.control.elbow_criterion import score_elbow_cell          # noqa: E402
 from rtp.control.newton_arm import (                             # noqa: E402
     ELBOW_BODY, FLANGE_BODY, FOREARM_BODY, Q_HOME, NewtonArmConfig, NewtonCompliantArm,
 )
@@ -537,8 +538,10 @@ def plan_pause(h: Harness, *, force: float = 10.0, pre_s: float = 0.5,
 
 def elbow_push(h: Harness, body_id: int, body_name: str, force: float,
                *, push_s: float = 1.0, recover_s: float = 3.0,
-               profile: str = "grasp", mapping: str = "dynamic") -> dict:
-    """Elbow/forearm push.  ``profile`` is an allow-listed PROFILES entry.
+               profile: str = "grasp", mapping: str = "dynamic",
+               direction=(1.0, 0.0, 0.0), use_estimate: bool = False, noise_n: float = 0.0) -> dict:
+    """Elbow/forearm push along ``direction`` (default +x, the original row).  With ``use_estimate`` the
+    supervisor is driven by the filtered inverse-dynamics estimate (what hardware has), not the injected wrench.  ``profile`` is an allow-listed PROFILES entry.
 
     The default is ``grasp`` (K_lin=500 N/m, the stiffest allowed profile) so the
     row is not unfairly penalised by the soft ``free_motion`` profile; the chosen
@@ -549,7 +552,9 @@ def elbow_push(h: Harness, body_id: int, body_name: str, force: float,
     h.profile = profile
     h.arm.cfg.profile = profile
     h.reset()
-    f = np.array([force, 0.0, 0.0, 0.0, 0.0, 0.0])
+    dvec = np.asarray(direction, dtype=float)
+    dvec = dvec / np.linalg.norm(dvec)
+    f = np.concatenate([float(force) * dvec, np.zeros(3)])
     if mapping == "dynamic":
         f_task = h.task_wrench_from_body_dynamic(f, body_id)
     elif mapping == "flange_equiv":
@@ -568,7 +573,8 @@ def elbow_push(h: Harness, body_id: int, body_name: str, force: float,
     for k in range(n_push + n_rec):
         f_ext = f_task if k < n_push else np.zeros(6)
         body_f = f if k < n_push else np.zeros(6)
-        rec = h.tick(f_ext, None, body_id, body_wrench=body_f)
+        rec = h.tick(f_ext, None, body_id, body_wrench=body_f, use_estimate=use_estimate,
+                     noise_n=noise_n, release_signalled=bool(use_estimate and k >= n_push))
         ee_err.append(float(np.linalg.norm(rec["pos"] - h.p0)))
         link_disp.append(float(np.linalg.norm(rec["body_pos"][body_id] - link0)))
         posture_err.append(float(np.linalg.norm(rec["q"] - h.q_home)))
@@ -582,17 +588,24 @@ def elbow_push(h: Harness, body_id: int, body_name: str, force: float,
         if posture_err[i] <= 0.02 and max(posture_err[i:i + 100]) <= 0.02:
             back = float((i - n_push + 1) * h.dt)
             break
-    checks = {
-        "link_yielded": max_link is not None and max_link > 0.001,
-        "ee_error_le_15mm": max_ee is not None and max_ee <= ee_bound,
-        "ee_return_le_5mm": final_ee is not None and final_ee <= 0.005,
-    }
+    v2 = _d79_approved()
+    f_lin = float(np.linalg.norm(f_task[:3]))
+    sc = score_elbow_cell(ee_err_m=max_ee, f_task_lin_n=f_lin, k_lin=PROFILES[profile][0],
+                          link_disp_m=max_link, final_ee_m=final_ee, v2=False)
+    sc2 = score_elbow_cell(ee_err_m=max_ee, f_task_lin_n=f_lin, k_lin=PROFILES[profile][0],
+                           link_disp_m=max_link, final_ee_m=final_ee, v2=True)
+    scored = sc2 if v2 else sc
+    checks = scored["checks"]
     d79_bound = 1.25 * float(np.linalg.norm(f_task[:3])) / PROFILES[profile][0] + 0.003
     return {
         "body_id": body_id, "body": body_name, "force_N": force,
         "profile": h.profile, "k_lin_N_per_m": PROFILES[profile][0],
         "mapping": mapping,
-        "criterion": "original 15 mm (no criterion decision cited)",
+        "criterion": ("D-79 v2 (approved; see DECISIONS.md)" if v2
+                      else "original 15 mm (no criterion decision cited)"),
+        "direction": [round(float(x), 6) for x in dvec], "use_estimate": bool(use_estimate),
+        "expected_deflection_m": round(sc["expected_deflection_m"], 6),
+        "diagnostic_v2_pass": bool(sc2["pass"]), "diagnostic_original_pass": bool(sc["pass"]),
         "d79_proposal_bound_m": round(d79_bound, 6),
         "ee_bound_m": round(ee_bound, 6),
         "flange_equivalent_force_N": round(float(np.linalg.norm(f_task[:3])), 4),
@@ -600,7 +613,7 @@ def elbow_push(h: Harness, body_id: int, body_name: str, force: float,
         "max_ee_error_during_push_m": round(max_ee, 6) if max_ee is not None else None,
         "final_ee_error_after_recovery_m": round(final_ee, 6) if final_ee is not None else None,
         "final_posture_error_rad": round(posture_final, 6) if posture_final is not None else None,
-        "null_return_time_s": back, "checks": checks, "pass": bool(all(checks.values())),
+        "null_return_time_s": back, "checks": checks, "pass": bool(scored["pass"]),
     }
 
 
@@ -641,19 +654,34 @@ def _key_rows(h: Harness) -> dict:
 
 
 
-def elbow_row(h: Harness, *, both_mappings: bool = True) -> dict:
+def _d79_approved() -> bool:
+    """D-79 v2 scores the elbow row only if the USER wrote a D-79 entry in configs/approvals.json."""
+    try:
+        d = json.loads((ROOT / "configs" / "approvals.json").read_text())
+    except Exception:  # noqa: BLE001
+        return False
+    return isinstance(d, dict) and bool(d.get("D-79"))
+
+
+def elbow_row(h: Harness, *, both_mappings: bool = True, use_estimate: Optional[bool] = None,
+              noise_n: float = 0.5) -> dict:
     """Elbow pushes; the dynamically consistent mapping is certified.
 
     ``both_mappings`` runs the flange-equivalent comparison too (standalone row only).  The
     payload/latency grids pass ``False``: they only need the certified check, and doubling the
     elbow trials there multiplies hours of Newton stepping for no extra decision.
     """
+    # D-79 v2 (user-approved only) scores the hardware-relevant path: the supervisor is driven by the estimate,
+    # the reference is the TRUE mapped wrench. Unapproved, the original injected-wrench row is unchanged.
+    if use_estimate is None:
+        use_estimate = _d79_approved()
+    est_kw = {"use_estimate": True, "noise_n": noise_n} if use_estimate else {}
     elbow = []
     for body_id, body_name in ((ELBOW_BODY, "fr3v2_link4"), (FOREARM_BODY, "fr3v2_link6")):
         for F in (10.0, 20.0, 30.0):
             # Same physical body push; only the wrench handed to the supervisor differs.
-            dyn = elbow_push(h, body_id, body_name, F, mapping="dynamic")
-            flg = (elbow_push(h, body_id, body_name, F, mapping="flange_equiv")
+            dyn = elbow_push(h, body_id, body_name, F, mapping="dynamic", **est_kw)
+            flg = (elbow_push(h, body_id, body_name, F, mapping="flange_equiv", **est_kw)
                    if both_mappings else None)
             elbow.append({
                 "body_id": body_id, "body": body_name, "force_N": F,
@@ -671,8 +699,8 @@ def elbow_row(h: Harness, *, both_mappings: bool = True) -> dict:
                     if flg is not None else None),
                 "pass": bool(dyn["pass"]),
             })
-    dyn_pass = all(r["dynamic"]["checks"]["ee_error_le_15mm"] for r in elbow)
-    flg_pass = (all(r["flange_equiv"]["checks"]["ee_error_le_15mm"] for r in elbow)
+    dyn_pass = all(r["dynamic"]["checks"].get("ee_error_le_15mm", False) for r in elbow)
+    flg_pass = (all(r["flange_equiv"]["checks"].get("ee_error_le_15mm", False) for r in elbow)
                 if both_mappings else None)
     return {
         "pass": bool(all(r["pass"] for r in elbow)), "n_rows": len(elbow), "subrows": elbow,

@@ -45,6 +45,8 @@ stateDiagram-v2
 3.5 Reference path: planner output → plan clock `s` (gated) → critically damped reference filter (replaces the example's fixed 0.005 low-pass) → `x_ref`.
 3.6 Variable stiffness: `K` follows the selected profile through a first-order filter (time constant 0.1 s) so gain changes never step.
 
+**Residual-wrench compensation (NewtonCompliantArm, `residual_comp_gain` g, `residual_beta`).** Active in TRACK and while a wrench is applied; it adds `g * lowpass(F_imp + f_ext)` to the commanded wrench. In free-space TRACK `f_ext = 0`, so the filtered residual is the spring force itself and the effective task stiffness is up to `(1+g) K` for roughly `1/residual_beta` ticks after a displacement, then falls back as the residual is driven to zero; under a push the equilibrium is `F_imp = -f_ext`, i.e. the deflection follows the wrench the supervisor was TOLD. With an estimated `f_ext` the estimator noise is multiplied by g (`steady_deflection_estimated`, D-97). g is a controller constant chosen by a sweep on noise seeds other than the A5 report seed (D-102); the force/moment clamps still apply after it.
+
 ## 4. Parameters (initial values [D])
 
 | parameter | value | note |

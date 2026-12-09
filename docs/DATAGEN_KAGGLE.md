@@ -126,3 +126,8 @@ Reading: thousands of examples are cheap on Haiku/Luna; strong models are used f
 ## 8. Not built yet (honest)
 Scene bundle builder, view library, GPU replay gate, certified arm tables, GRPO sampler against this loop, `PUSHED/YIELDED/RESUMED` events inside the pose-level
 episodes, held-out test families beyond packing. None of these is claimed anywhere as done.
+
+## Cost model (measured, 2026-11-28)
+
+`python ops/datagen_iterate.py cost --plan claude-haiku-5-5=300 gpt-5.6-luna=300` prints, per model, episodes, success rate, cost per episode with its source (`measured_cost` from `usage.cost`, `tokens_x_indicative` from the user's price list, or `no_data`), cost per verified success with a Wilson range, and the plan total (`complete: false` if any model has no data). The indicative table lives in `rtp/datagen_cost.py` and is replaced by measured cost as shards are ingested. Quarantined episodes are not priced per model; `quarantine_share` shows the gap.
+

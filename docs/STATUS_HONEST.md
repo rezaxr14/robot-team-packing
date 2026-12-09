@@ -324,3 +324,10 @@ reads `0/0` for all seven skills because the aggregator accepts only `NewtonComp
 The four FAIL rows still reduce to the same two questions recorded in
 `docs/HANDOFF_FOR_CLAUDE_2026-11-24.md`: the elbow criterion (D-79, PROPOSED, not approved) and the
 residual-bias coupling at gain 4. Nothing can move past A5 until the operator decides the criterion.
+
+## Review 2026-11-28 (outside reviewer; CPU code + analysis of `reports/a5_elbow_directions.json`, nothing run on Newton by the reviewer)
+
+- Agent's direction matrix (SIM, 36 injected + 36 estimated cells + 3 gain-0 cells): injected path EE error / expected = 0.936-1.007 (circular: the controller follows the told wrench); estimated path link 4 +-z 10 N deflects only 1.4-1.5 mm vs 10.2 mm expected and link 4 +-y over-deflects 1.5-1.7x. The 15 mm bound is unreachable for in-plane pushes at 500 N/m (D-79, D-102). A5 still FAILS.
+- Added (CPU-tested): `rtp/control/elbow_criterion.py`, direction/estimator options on `elbow_push`, D-79 v2 scoring behind a user `approvals.json` entry (estimated path). Scoring stays the original 15 mm until then; the v2 verdict is recorded as a diagnostic on every cell (36/36 injected, 30/36 estimated).
+- DECISIONS ID collisions fixed: D-91/92/93 exact duplicates removed; D-90 (experiment not adopted) -> D-90b; D-70 (A1 PASS) -> D-70a.- Also added (CPU-tested, nothing run on Newton or Kaggle): A7 seed-window gate in the aggregator (D-103), ledger-driven cost model (D-104; `no_data` today because no episode has been ingested), `place` wall-clearing waypoint planner (D-105, not wired).
+

@@ -275,3 +275,9 @@ State is computed, not typed: `python ops/arm_steps_status.py`. Evidence: `repor
 
 **Gate hardening (my bug, fixed).** My gate once reported a false A7 DONE when the report wrote `passed=196, total=7`. It now reads `per_skill` (each of 7 skills needs >= 200 trials and >= 0.90 on its own), rejects implausible aggregates, and fails any report that cites a changed criterion (`"criterion": "D-NN"`) with no entry in `configs/approvals.json`.
 
+## Addendum 2026-11-28 (review)
+
+- A7 graded runs use seeds in `[100000, tuning_seeds_min)` only; `ops/a7_regression_physical.py run` defaults to `--start 100000` and refuses other windows; use `--probe` for ungraded probes (written to `<skill>_probe/`). `aggregate` excludes non-compliant, out-of-window and duplicate-seed trials and reports each count (D-103).
+- Cost and episode projections come from `python ops/datagen_iterate.py cost [--plan model=episodes ...]`, which reads the ledger and labels every number measured / token-times-indicative / no_data (D-104). Do not type a cost estimate into a doc.
+- `place` should move through `rtp/control/place_path.waypoints` (lift, traverse at hover height, vertical descent) and check `first_collision` before running (D-105).
+
