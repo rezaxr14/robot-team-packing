@@ -281,3 +281,26 @@ State is computed, not typed: `python ops/arm_steps_status.py`. Evidence: `repor
 - Cost and episode projections come from `python ops/datagen_iterate.py cost [--plan model=episodes ...]`, which reads the ledger and labels every number measured / token-times-indicative / no_data (D-104). Do not type a cost estimate into a doc.
 - `place` should move through `rtp/control/place_path.waypoints` (lift, traverse at hover height, vertical descent) and check `first_collision` before running (D-105).
 
+
+### A5 gain sweep awaiting a Newton runner
+
+Use the existing A5 checks on a non-canonical noise seed. Run each gain once
+with the same seed across gains so the comparisons use the same noise schedule.
+
+```bash
+source ops/env.sh
+for gain in 0 1 2 3 4; do
+  "$ISAAC_PY" ops/a5_newton_push.py --comp-gain "$gain" --noise-seed 20261121 \
+    --only steady_deflection_estimated release_return_estimated plan_pause \
+    --out "reports/a5_gain_${gain}_rows.json"
+  "$ISAAC_PY" ops/a5_elbow_directions.py --comp-gain "$gain" --noise-seed 20261121 \
+    --mode estimate --links fr3_link4 --skip-model \
+    --out "reports/a5_gain_${gain}_elbow.json"
+done
+```
+
+Evaluate the existing checks, their margins, and all 18 link-4 deflection
+ratios before selecting a gain. Record the SIM evidence in DECISIONS and
+run full A5 once at seed 20261120 with the selected gain and 100000 invariant
+steps. Keep the original 15 mm gate and use v2 only as a diagnostic.
+The sweep and full re-run have not run. Graded A7 still requires A5 to pass.

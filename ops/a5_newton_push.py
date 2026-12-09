@@ -89,7 +89,7 @@ class Harness:
     def __init__(self, dt: float = 0.001, profile: str = "free_motion", *,
                  payload_kg: float = 0.0, model_error: Optional[dict] = None,
                  delay_ticks: int = 0, kinematic_hand: bool = False,
-                 residual_comp_gain: float = 4.0) -> None:
+                 residual_comp_gain: float = 4.0, noise_seed: int = SEED) -> None:
         import newton
         import warp as wp
         self.wp, self.newton = wp, newton
@@ -128,7 +128,7 @@ class Harness:
         self.M_eig_min = float("inf")
         self.M_eig_max = 0.0
         self.M_n = 0
-        self.rng = np.random.default_rng(SEED)
+        self.rng = np.random.default_rng(noise_seed)
         self.prev_wrench_hat = None
         self.est_filt = np.zeros(6)
         self.est_push = False          # Schmitt-trigger state for estimator-only rows
@@ -719,11 +719,11 @@ def _restore_profile(h: Harness) -> None:
     h.arm.cfg.profile = "free_motion"
 
 
-def payload_row() -> dict:
+def payload_row(comp_gain: float = 4.0) -> dict:
     """(d) 0/1/2/3 kg box on the hand; each plant runs the four key rows."""
     subrows = []
     for kg in PAYLOADS_KG:
-        hp = Harness(payload_kg=kg)
+        hp = Harness(payload_kg=kg, residual_comp_gain=comp_gain)
         mass = float(np.asarray(hp.model.body_mass.numpy())[FLANGE_BODY])
         rows = _key_rows(hp)
         checks = {name: bool(row["pass"]) for name, row in rows.items()}
@@ -750,7 +750,7 @@ def payload_row() -> dict:
     }
 
 
-def latency_error_row() -> dict:
+def latency_error_row(comp_gain: float = 4.0) -> dict:
     """(e) 0/1/2/3-tick command delay and +/-20% plant error, key rows per cell."""
     cells = [
         ("delay_0", {"delay_ticks": 0}),
@@ -764,7 +764,7 @@ def latency_error_row() -> dict:
     ]
     subrows = []
     for label, kw in cells:
-        hx = Harness(**kw)
+        hx = Harness(residual_comp_gain=comp_gain, **kw)
         rows = _key_rows(hx)
         checks = {name: bool(row["pass"]) for name, row in rows.items()}
         subrows.append({
@@ -786,9 +786,9 @@ def latency_error_row() -> dict:
     }
 
 
-def human_hand_row() -> dict:
+def human_hand_row(comp_gain: float = 4.0, noise_seed: int = SEED) -> dict:
     """(f) virtual spring-damper hand, then (if feasible) a kinematic box hand."""
-    h = Harness()
+    h = Harness(residual_comp_gain=comp_gain, noise_seed=noise_seed)
     h.reset()
     k_c, d_c = 300.0, 20.0
     v_hand = 0.10
@@ -828,7 +828,7 @@ def human_hand_row() -> dict:
     kinematic = {"label": "kinematic_box_hand", "pass": False,
                  "status": "not feasible", "reason": ""}
     try:
-        hk = Harness(kinematic_hand=True)
+        hk = Harness(kinematic_hand=True, residual_comp_gain=comp_gain, noise_seed=noise_seed)
         hk.reset()
         hb = hk.kinematic_hand_body
         # body 9 (flange) has no collision shape in this MJCF; target link7 (body 8).
@@ -866,11 +866,11 @@ def human_hand_row() -> dict:
     }
 
 
-def estimated_rows() -> dict:
+def estimated_rows(comp_gain: float = 4.0, noise_seed: int = SEED) -> dict:
     """(g) supervisor fed the noisy, filtered inverse-dynamics estimate."""
     subrows = []
     for noise in (0.5, 1.0):
-        he = Harness()
+        he = Harness(residual_comp_gain=comp_gain, noise_seed=noise_seed)
         steady = []
         for F in KEY_STEADY_FORCES:
             for d, name in zip(DIRECTIONS, DIR_NAMES):
@@ -987,14 +987,18 @@ def main() -> int:
                     help="run the invariants row with this many steps (0 = not run)")
     ap.add_argument("--only", nargs="+", default=None,
                     help="run only the named row(s), e.g. --only elbow_push")
+    ap.add_argument("--comp-gain", type=float, choices=range(5), default=4.0)
+    ap.add_argument("--noise-seed", type=int, default=SEED)
     args = ap.parse_args()
+    if (args.only or args.noise_seed != SEED) and Path(args.out).resolve() == OUT.resolve():
+        ap.error("choose a separate --out path for diagnostic runs")
     selected = set(args.only) if args.only else None
     def want(name: str) -> bool:
         return selected is None or name in selected
 
     t0 = time.perf_counter()
     try:
-        h = Harness(dt=args.dt)
+        h = Harness(dt=args.dt, residual_comp_gain=args.comp_gain, noise_seed=args.noise_seed)
     except Exception as exc:  # noqa: BLE001
         args.out.parent.mkdir(parents=True, exist_ok=True)
         args.out.write_text(json.dumps({
@@ -1025,9 +1029,9 @@ def main() -> int:
         _restore_profile(h)
 
     if want("payload"):
-        rows["payload"] = run_row(payload_row)
+        rows["payload"] = run_row(lambda: payload_row(args.comp_gain))
     if want("latency_error"):
-        rows["latency_error"] = run_row(latency_error_row)
+        rows["latency_error"] = run_row(lambda: latency_error_row(args.comp_gain))
     if want("invariants"):
         rows["invariants"] = (
             invariants(h, args.invariant_steps) if args.invariant_steps > 0
@@ -1035,10 +1039,10 @@ def main() -> int:
                          f"({args.invariant_steps})")
         )
     if want("human_hand_proxy"):
-        rows["human_hand_proxy"] = run_row(human_hand_row)
+        rows["human_hand_proxy"] = run_row(lambda: human_hand_row(args.comp_gain, args.noise_seed))
 
     if want("steady_deflection_estimated") or want("release_return_estimated"):
-        est = run_row(estimated_rows)
+        est = run_row(lambda: estimated_rows(args.comp_gain, args.noise_seed))
         if "error" in est:
             if want("steady_deflection_estimated"):
                 rows["steady_deflection_estimated"] = est
@@ -1081,6 +1085,7 @@ def main() -> int:
         "controller": "rtp.control.newton_arm.NewtonCompliantArm + rtp.control.compliance.ComplianceSupervisor",
         "versions": versions(),
         "seed": SEED,
+        "noise_seed": args.noise_seed,
         "params": {
             "dt_s": args.dt, "profile": h.profile, "k_lin_N_per_m": PROFILES[h.profile][0],
             "k_rot_Nm_per_rad": PROFILES[h.profile][1], "k_null_Nm_per_rad": h.arm.cfg.k_null,
@@ -1108,7 +1113,7 @@ def main() -> int:
             "A fixed 0.2 Nm*sign(dq) Coulomb feed-forward was measured to be invalid "
             "(effective stiction 0.05-0.6 Nm, configuration-dependent and mixed sign). "
             "It was removed. Residual-wrench compensation F_corr = g*(F_imp + f_ext) "
-            "(g=4), a runbook-A5 'injected wrench + controller estimate' feedback, "
+            f"(g={args.comp_gain:g}), a runbook-A5 'injected wrench + controller estimate' feedback, "
             "drives the steady-state bias to zero without identifying the plant.",
             "The supervisor's soft speed limiter is reinforced on every RETURN / "
             "released-YIELD tick through J[:3].T using the joint-torque budget; the "

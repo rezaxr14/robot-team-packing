@@ -478,3 +478,25 @@ A7 (code only until `--require A5` exits 0): NO graded runs before then, because
 Gate: before any step run `python ops/arm_steps_status.py --require A<k-1>`.
 STOP and report if a gate exits 1 after two fix attempts, a result needs a threshold change, or a push is pending (list the commits and ask for push approval). Every number from reports/*.json with its evidence class; "not run" when not run. Never claim safety around people.
 ```
+
+
+## U066 — Reviewer feedback
+
+```
+FIRST append this entire message verbatim to docs/USER_PROMPTS_VERBATIM.md, then act. The reviewer's combined patch is already in the repo; do not re-apply or push anything in this step; commit your own work locally and ask for push approval at the end.
+
+READ FIRST: DECISIONS D-79 (v2 PROPOSED), D-102..D-105; docs/AGENT_RUNBOOK.md Addendum 2026-11-28; `python ops/arm_steps_status.py`. configs/approvals.json stays {} (never add a D-79 entry yourself).
+
+STEP 1 (A5, Newton): gain sweep. residual_comp_gain g in {0,1,2,3,4} on noise seeds DIFFERENT from 20261120. For each g: steady_deflection_estimated (0.5 N and 1 N), release_return_estimated, plan_pause, and the 18 estimated elbow cells at 10/20/30 N via ops/a5_elbow_directions.py (add a --comp-gain flag if missing; diagnostic only). Per cell report EE_err/expected, link displacement, diagnostic_v2_pass. Pick the smallest g that passes steady_deflection_estimated, release_return_estimated, plan_pause with margin and leaves no link-4 cell below 0.5x expected. Log the sweep as a new DECISIONS row, then ONE full A5 re-run at seed 20261120 and report the original-15mm verdict (gating) next to diagnostic_v2_pass. Hypothesis to confirm or refute, not assume: g=4 acts as up to (1+g)K when the push is undetected (link 4 +-z 10 N deflected 1.4-1.5 mm vs 10.2 mm expected). No threshold, tolerance, clamp or test edits.
+
+STEP 2 (A7, code only until `python ops/arm_steps_status.py --require A5` exits 0; NO graded runs before that, controller constants may change):
+ a. Compliant branches for weigh, release, retreat, push_aside, handover (handover last, two runners); register them in COMPLIANT_READY only when each has a verified single-seed probe run with --probe.
+ b. place: use rtp/control/place_path.waypoints + first_collision (one SkillArm.path_plan move per leg, zero velocity at waypoints); probe on seeds 0-3 with --probe.
+ c. S3b stays FAIL: fix the closing transient (force ramp) for light low-friction objects, re-measure, state the certified mass/friction envelope. Crush card: "not testable within actuator range"; record which crush constant (8 N world vs 23 N named) labels scene/datagen outcomes; report the source of the +-20 N finger range versus the Franka Hand datasheet.
+ d. Grasp: ONE deterministic lift_delta = f(mass) tuned only on seeds >= 900000, evaluated once on fresh seeds in [100000, 900000); no pooling.
+ e. Keep m_max = 4 Nm. Determinism is outcome-level; each trial once, no re-rolls.
+
+STEP 3 (only after `--require A5` exits 0): graded runs with `python ops/a7_regression_physical.py run --skill <s> --seeds 200 --compliant` for all 7 skills (window enforced by the tool), then `aggregate`; then A8 (train/distill_arm.py), A9 (push-perturbed; residual SAC only if needed), A10 (certification cards + skill_tables), each preceded by `--require A<k-1>`.
+
+STOP and report if a gate exits 1 after two fix attempts, a result needs a threshold change, a skill cannot reach 0.90 without changing its pass bound, or a push is pending (list the commits and ask for approval). Every number from a reports/*.json with its evidence class; "not run" when not run. Never claim safety around people.
+```

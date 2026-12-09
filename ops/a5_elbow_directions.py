@@ -42,6 +42,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "ops"))
 
+from rtp.control.elbow_criterion import score_elbow_cell  # noqa: E402
 from rtp.control.compliance import PROFILES                      # noqa: E402
 from rtp.control.newton_arm import ELBOW_BODY, FOREARM_BODY, Q_HOME  # noqa: E402
 
@@ -103,6 +104,11 @@ def elbow_cell(h, body_id: int, body_name: str, axis: int, sign: int, force: flo
     wall = time.time() - t0
     n_tail = int(round(0.2 / h.dt))
     f_task_n = float(np.linalg.norm(f_task[:3]))
+    ee_peak = float(np.max(ee_err[:n_push]))
+    link_peak = float(np.max(link_disp[:n_push]))
+    diagnostic = score_elbow_cell(ee_err_m=ee_peak, f_task_lin_n=f_task_n,
+                                  k_lin=k_lin, link_disp_m=link_peak,
+                                  final_ee_m=ee_err[-1], v2=True)
     return {
         "body": body_name, "body_id": body_id,
         "direction": dir_name(axis, sign), "force_N": force,
@@ -112,11 +118,12 @@ def elbow_cell(h, body_id: int, body_name: str, axis: int, sign: int, force: flo
         "f_task_N": [round(float(x), 6) for x in f_task],
         "f_task_norm_N": round(f_task_n, 6),
         "expected_deflection_m": round(f_task_n / k_lin, 6),
-        "max_ee_error_during_push_m": round(float(np.max(ee_err[:n_push])), 6),
-        "max_link_displacement_m": round(float(np.max(link_disp[:n_push])), 6),
+        "max_ee_error_during_push_m": round(ee_peak, 6),
+        "max_link_displacement_m": round(link_peak, 6),
         "post_recovery_ee_error_m": round(float(ee_err[-1]), 6),
         "post_recovery_ee_error_tail_mean_m": round(float(np.mean(ee_err[-n_tail:])), 6),
-        "ee_error_over_expected": round(float(np.max(ee_err[:n_push])) / (f_task_n / k_lin), 4),
+        "ee_error_over_expected": round(ee_peak / (f_task_n / k_lin), 4) if f_task_n else None,
+        "diagnostic_v2_pass": diagnostic["pass"],
         "states_seen": sorted(set(states)),
         "torque_clamped_ticks": clamp_ticks,
         "rate_limited_ticks": rate_ticks,
@@ -265,7 +272,11 @@ def main() -> int:
     ap.add_argument("--push-s", type=float, default=1.0)
     ap.add_argument("--recover-s", type=float, default=3.0)
     ap.add_argument("--skip-model", action="store_true")
+    ap.add_argument("--comp-gain", type=float, choices=range(5), default=4.0)
+    ap.add_argument("--noise-seed", type=int, default=20261120)
     args = ap.parse_args()
+    if (args.comp_gain != 4 or args.noise_seed != 20261120) and Path(args.out).resolve() == OUT.resolve():
+        ap.error("choose a separate --out path for diagnostic runs")
 
     from a5_newton_push import Harness, mass_eigen_range_all, versions  # noqa: E402
 
@@ -285,14 +296,14 @@ def main() -> int:
         "title": "elbow push direction diagnosis (diagnostic only)",
         "evidence_class": "SIM",
         "diagnostic_only": True,
-        "controller_change": "none for E1/E2; residual_comp_gain=0 only in the --gain0 cells",
+        "noise_seed": args.noise_seed,
         "seed_plant": 20261120,
         "versions": versions(),
         "params": {"profile": "grasp", "k_lin_N_per_m": PROFILES["grasp"][0],
                    "mapping": "dynamic", "push_s": args.push_s,
                    "recover_s": args.recover_s, "mode": args.mode,
                    "estimator_noise_N": args.noise,
-                   "residual_comp_gain": 4.0,
+                   "residual_comp_gain": args.comp_gain,
                    "determinism": "outcome-level; each cell run once, no re-rolls; not bit-exact"},
         "cells": {"told": [], "estimate": [], "gain0": []},
         "model_crosscheck": None,
@@ -322,7 +333,7 @@ def main() -> int:
     save()
 
     for mode in modes:
-        h = Harness(residual_comp_gain=4.0)
+        h = Harness(residual_comp_gain=args.comp_gain, noise_seed=args.noise_seed)
         for link, body_id in links:
             for force in args.forces:
                 for axis, sign, name in dirs:
